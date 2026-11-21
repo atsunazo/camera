@@ -106,7 +106,7 @@ function load(status){if(pro)return pro;
    return m.FaceDetector.createFromOptions(fs,{baseOptions:{...(model?{modelAssetBuffer:model}:{modelAssetPath:s.m}),delegate:'CPU'},runningMode:'IMAGE',minDetectionConfidence:.2,minSuppressionThreshold:.3})}
   for(const s of SRC){try{status&&status(cached||s.b==='./vendor'?'顔検出の準備中…':'顔検出の準備中…（初回のみ部品を取得します。写真は送信されません）');
    let d;try{d=await make(s,true)}catch(e){d=await make(s,false)}
-   return eng={name:'MediaPipe BlazeFace',run:c=>d.detect(c).detections.map(q=>({x:q.boundingBox.originX,y:q.boundingBox.originY,w:q.boundingBox.width,h:q.boundingBox.height,score:q.categories[0].score}))}}
+   return eng={name:'MediaPipe BlazeFace',run:c=>d.detect(c).detections.map(q=>({x:q.boundingBox.originX,y:q.boundingBox.originY,w:q.boundingBox.width,h:q.boundingBox.height,score:q.categories[0].score,kp:(q.keypoints||[]).map(k=>({x:k.x*c.width,y:k.y*c.height}))}))}}
   catch(e){err=e}}
   if('FaceDetector'in window){try{const nd=new window.FaceDetector({fastMode:false,maxDetectedFaces:30});
    return eng={name:'ブラウザ標準FaceDetector',native:1,run:async c=>(await nd.detect(c)).map(f=>({x:f.boundingBox.x,y:f.boundingBox.y,w:f.boundingBox.width,h:f.boundingBox.height,score:1}))}}catch(e){err=e}}
@@ -122,15 +122,25 @@ async function detectAll(cv,{stale=()=>false,progress}={}){
  for(const p of passes){if(stale())return null;progress&&progress(++i,passes.length);await tick();
   const tc=document.createElement('canvas');tc.width=Math.round(p.r.w);tc.height=Math.round(p.r.h);
   tc.getContext('2d').drawImage(cv,p.r.x,p.r.y,p.r.w,p.r.h,0,0,tc.width,tc.height);
-  for(const b of await eng.run(tc))if(b.score>=p.t)out.push({x:b.x+p.r.x,y:b.y+p.r.y,w:b.w,h:b.h,score:b.score})}
+  for(const b of await eng.run(tc))if(b.score>=p.t)out.push({x:b.x+p.r.x,y:b.y+p.r.y,w:b.w,h:b.h,score:b.score,kp:(b.kp||[]).map(k=>({x:k.x+p.r.x,y:k.y+p.r.y}))})}
  return stale()?null:nms(out)}
 
 return {load,detectAll};})();
-
-// 2回目以降は、起動して少したったら裏で顔検出を準備しておく（ボタンを押したときにすぐ使える）
+// 2回目以降は、起動して少したったら裏で顔検出を準備しておく（写真の読み込み中は後回し）
 fdIsCached().then(ok=>{if(!ok)return;const warm=()=>{if(busy){setTimeout(warm,1500);return}(window.requestIdleCallback||(f=>setTimeout(f,0)))(()=>D.load().catch(()=>{}))};setTimeout(warm,1500)});
-const FACE_LIFT=.16;/* 顔枠の高さに対して上へずらす割合。大きいほど上 */
-$('#auto').onclick=async()=>{if(busy||!photo)return;if(tool==='none'){tool='stamp';random=false}busy=true;sel=-1;ui();const id=seq;try{await D.load(say);const boxes=await D.detectAll(photo,{stale:()=>id!==seq,progress:(a,b)=>say(`顔を検出中… ${a}/${b}`)});if(!boxes)return;let n=0;for(const b of boxes){const x=b.x+b.w/2,y=b.y+b.h*(.5-FACE_LIFT),w=b.w*1.6,h=b.h*1.8;if(masks.some(m=>Math.hypot(m.x-x,m.y-y)<Math.min(m.w,m.h,w,h)*.4))continue;masks.push(makeMask(x,y,w,h));n++}commit();schedule();say(n?`${n}か所に追加しました。`:boxes.length?'検出した顔にはすでに追加されています。':'顔が見つかりませんでした。写真をタップして追加できます。')}catch(e){console.error(e);say('自動検出を準備できませんでした（vendorフォルダか通信を確認）。写真をタップして追加できます。')}finally{if(id===seq){busy=false;ui()}}};
+// 顔を隠す範囲。目〜口の距離を1として、頭のてっぺんと、あごまでの長さ。大きくすると広く隠れる
+const HEAD_TOP=1.7,CHIN=.7,HEAD_WIDTH=.72;
+// 絵文字は端末によって形や余白が違うので、一度だけ実際に描いて、色が付いた範囲を測って位置と大きさを合わせる
+const glyphBox=(()=>{const cache=new Map();return e=>{if(cache.has(e))return cache.get(e);let r={t:-.44,b:.5,w:.94};try{const N=200,x=document.createElement('canvas');x.width=x.height=N;const c=x.getContext('2d',{willReadFrequently:true});c.font='100px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(e,N/2,N/2+6);const d=c.getImageData(0,0,N,N).data;let t=N,b=-1,l=N,rr=-1;for(let y=0;y<N;y++)for(let i=0;i<N;i++)if(d[(y*N+i)*4+3]>40){if(y<t)t=y;if(y>b)b=y;if(i<l)l=i;if(i>rr)rr=i}if(b-t>30&&rr-l>30)r={t:(t-N/2)/100,b:(b+1-N/2)/100,w:(rr+1-l)/100}}catch(e){}cache.set(e,r);return r}})();
+function faceRegion(b){const k=b.kp||[];if(k.length>=4){const E={x:(k[0].x+k[1].x)/2,y:(k[0].y+k[1].y)/2},M=k[3],dx=M.x-E.x,dy=M.y-E.y,d=Math.hypot(dx,dy);
+  if(d>b.h*.15&&d<b.h*.9){const ux=dx/d,uy=dy/d,top=-HEAD_TOP*d,bot=d+CHIN*d,c=(top+bot)/2,H=bot-top,ear=k.length>=6?Math.hypot(k[4].x-k[5].x,k[4].y-k[5].y):0,eye=Math.hypot(k[0].x-k[1].x,k[0].y-k[1].y),W=Math.max(H*HEAD_WIDTH,ear*1.15,eye*2.6);
+   return{x:E.x+ux*c,y:E.y+uy*c,w:W,h:H,rot:Math.atan2(uy,ux)-Math.PI/2}}}
+ // 目や口の位置が取れないときは顔の枠から推定
+ const H=b.h*1.6,W=Math.max(b.w*1.1,H*HEAD_WIDTH);return{x:b.x+b.w/2,y:b.y-b.h*.55+H/2,w:W,h:H,rot:0}}
+function faceMask(b){const r=faceRegion(b),m=makeMask(r.x,r.y,r.w,r.h);m.rot=r.rot;
+ if(m.kind==='stamp'){const g=glyphBox(m.emoji),gh=(g.b-g.t)*.98,S=Math.max(r.h/gh,r.w/(g.w*.98)),off=S*(g.t+g.b)/2,s=Math.sin(m.rot),c=Math.cos(m.rot);m.w=m.h=S;m.x=r.x+s*off;m.y=r.y-c*off}
+ return m}
+$('#auto').onclick=async()=>{if(busy||!photo)return;if(tool==='none'){tool='stamp';random=false}busy=true;sel=-1;ui();const id=seq;try{await D.load(say);const boxes=await D.detectAll(photo,{stale:()=>id!==seq,progress:(a,b)=>say(`顔を検出中… ${a}/${b}`)});if(!boxes)return;let n=0;for(const b of boxes){const m=faceMask(b);if(masks.some(q=>Math.hypot(q.x-m.x,q.y-m.y)<Math.min(q.w,q.h,m.w,m.h)*.4))continue;masks.push(m);n++}commit();schedule();say(n?`${n}か所に追加しました。`:boxes.length?'検出した顔にはすでに追加されています。':'顔が見つかりませんでした。写真をタップして追加できます。')}catch(e){console.error(e);say('自動検出を準備できませんでした（vendorフォルダか通信を確認）。写真をタップして追加できます。')}finally{if(id===seq){busy=false;ui()}}};
 function lockedSize(){return orientedSize(cropState.originalW,cropState.originalH,cropState.portrait)}
 function effectiveRatio(){const c=cropState;if(c.locked){const d=lockedSize();return d.w/d.h}return orientedRatio(c.ratio,c.portrait)}
 function cropSizeNatural(){const c=cropState;if(c.locked){const d=lockedSize();$('#outW').value=d.w;$('#outH').value=d.h;return}const k=Math.min(1,4096/Math.max(c.R.w,c.R.h));$('#outW').value=Math.max(1,Math.round(c.R.w*k));$('#outH').value=Math.max(1,Math.round(c.R.h*k))}
